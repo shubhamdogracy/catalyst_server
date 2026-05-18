@@ -10,6 +10,7 @@ const SatAssignment             = require('../../models/sat/SatAssignment');
 const SatQuestionBank           = require('../../models/sat/SatQuestionBank');
 const SatStudentQuestionHistory = require('../../models/sat/SatStudentQuestionHistory');
 const { assembleQuestions, assemblePracticeQuestions, stripAnswers } = require('../../utils/satAssembly');
+const { updateStreak } = require('../../utils/streak');
 
 // Returns config data shaped like SatExamConfig.lean() regardless of which schema the session uses.
 // New-schema sessions have test_config_id set; old-schema sessions have exam_config_id.
@@ -123,28 +124,34 @@ const startSession = async (req, res) => {
         }).lean();
 
         if (existing) {
-          if (existing.status !== 'rw_m1_in_progress') {
-            // Already past M1 — don't create a new document, tell client to redirect
-            return res.status(409).json({
-              success:    false,
-              message:    'Test already in progress',
-              session_id: existing._id,
-              status:     existing.status,
+          if (existing.status === 'rw_m1_in_progress') {
+            const questions = await SatQuestionBank.find({ _id: { $in: existing.reading_writing.module_1.question_ids } }).lean();
+            return res.json({
+              success: true, resumed: true,
+              session_id: existing._id, status: existing.status, subject: 'reading_writing',
+              module_1: {
+                questions:          stripAnswers(questions),
+                time_limit_minutes: rwConfig.module_1.time_limit_minutes,
+                started_at:         existing.reading_writing.module_1.started_at,
+              },
             });
           }
-          const questions = await SatQuestionBank.find({ _id: { $in: existing.reading_writing.module_1.question_ids } }).lean();
-          return res.json({
-            success:    true,
-            resumed:    true,
-            session_id: existing._id,
-            status:     existing.status,
-            subject:    'reading_writing',
-            module_1: {
-              questions:          stripAnswers(questions),
-              time_limit_minutes: rwConfig.module_1.time_limit_minutes,
-              started_at:         existing.reading_writing.module_1.started_at,
-            },
-          });
+          if (existing.status === 'rw_m2_in_progress') {
+            const questions = await SatQuestionBank.find({ _id: { $in: existing.reading_writing.module_2.question_ids } }).lean();
+            const m2tier    = existing.reading_writing.module_2?.tier;
+            const m2Cfg     = m2tier === 'hard' ? rwConfig.module_2_hard : rwConfig.module_2_easy;
+            return res.json({
+              success: true, resumed: true,
+              session_id: existing._id, status: existing.status, subject: 'reading_writing',
+              module_2: {
+                questions:          stripAnswers(questions),
+                time_limit_minutes: m2Cfg?.time_limit_minutes ?? rwConfig.module_2_hard?.time_limit_minutes,
+                started_at:         existing.reading_writing.module_2.started_at,
+              },
+            });
+          }
+          // rw_m1_complete, rw_done, math_* — tell frontend the current status so it can jump to the right phase
+          return res.json({ success: true, resumed: true, session_id: existing._id, status: existing.status });
         }
 
         const history      = await SatStudentQuestionHistory.findOne({ student_id: req.userId, subject: 'reading_writing' }).lean();
@@ -158,19 +165,44 @@ const startSession = async (req, res) => {
           assembleQuestions('reading_writing', rwConfig.module_2_easy, excludeForM2),
         ]);
 
-        const attempt = await SatTestAttempt.create({
-          student_id:     req.userId,
-          test_config_id: testId,
-          type:           testConfig.type,
-          status:         'rw_m1_in_progress',
-          reading_writing: {
-            module_1:   { question_ids: m1Ids, started_at: new Date() },
-            prefetched: {
-              hard: prefetchHard.status === 'fulfilled' ? prefetchHard.value.map(q => q._id) : [],
-              easy: prefetchEasy.status === 'fulfilled' ? prefetchEasy.value.map(q => q._id) : [],
+        let attempt;
+        try {
+          attempt = await SatTestAttempt.create({
+            student_id:     req.userId,
+            test_config_id: testId,
+            type:           testConfig.type,
+            status:         'rw_m1_in_progress',
+            reading_writing: {
+              module_1:   { question_ids: m1Ids, started_at: new Date() },
+              prefetched: {
+                hard: prefetchHard.status === 'fulfilled' ? prefetchHard.value.map(q => q._id) : [],
+                easy: prefetchEasy.status === 'fulfilled' ? prefetchEasy.value.map(q => q._id) : [],
+              },
             },
-          },
-        });
+          });
+        } catch (createErr) {
+          if (createErr.code !== 11000) throw createErr;
+          // Concurrent request created the attempt a split-second earlier — find and resume it
+          const raceAttempt = await SatTestAttempt.findOne({
+            student_id:     req.userId,
+            test_config_id: testId,
+            status:         { $nin: ['complete'] },
+          }).lean();
+          if (!raceAttempt) throw createErr;
+          const raceQuestions = await SatQuestionBank.find({ _id: { $in: raceAttempt.reading_writing.module_1.question_ids } }).lean();
+          return res.json({
+            success:    true,
+            resumed:    true,
+            session_id: raceAttempt._id,
+            status:     raceAttempt.status,
+            subject:    'reading_writing',
+            module_1: {
+              questions:          stripAnswers(raceQuestions),
+              time_limit_minutes: rwConfig.module_1.time_limit_minutes,
+              started_at:         raceAttempt.reading_writing.module_1.started_at,
+            },
+          });
+        }
 
         return res.status(201).json({
           success:    true,
@@ -193,10 +225,40 @@ const startSession = async (req, res) => {
         const attempt = await SatTestAttempt.findOne({
           student_id:     req.userId,
           test_config_id: testId,
-          status:         'rw_done',
+          status:         { $in: ['rw_done', 'math_m1_in_progress', 'math_m1_complete', 'math_m2_in_progress'] },
         });
         if (!attempt) {
           return res.status(400).json({ success: false, message: 'Reading & Writing must be completed before starting Math' });
+        }
+
+        if (attempt.status === 'math_m1_in_progress') {
+          const questions = await SatQuestionBank.find({ _id: { $in: attempt.math.module_1.question_ids } }).lean();
+          return res.status(200).json({
+            success: true, resumed: true,
+            session_id: attempt._id, status: attempt.status, subject: 'math',
+            module_1: {
+              questions:          stripAnswers(questions),
+              time_limit_minutes: mathConfig.module_1.time_limit_minutes,
+              started_at:         attempt.math.module_1.started_at,
+            },
+          });
+        }
+        if (attempt.status === 'math_m1_complete') {
+          return res.status(200).json({ success: true, resumed: true, session_id: attempt._id, status: attempt.status });
+        }
+        if (attempt.status === 'math_m2_in_progress') {
+          const questions = await SatQuestionBank.find({ _id: { $in: attempt.math.module_2.question_ids } }).lean();
+          const m2tier    = attempt.math.module_2?.tier;
+          const m2Cfg     = m2tier === 'hard' ? mathConfig.module_2_hard : mathConfig.module_2_easy;
+          return res.status(200).json({
+            success: true, resumed: true,
+            session_id: attempt._id, status: attempt.status, subject: 'math',
+            module_2: {
+              questions:          stripAnswers(questions),
+              time_limit_minutes: m2Cfg?.time_limit_minutes ?? mathConfig.module_2_hard?.time_limit_minutes,
+              started_at:         attempt.math.module_2.started_at,
+            },
+          });
         }
 
         const history      = await SatStudentQuestionHistory.findOne({ student_id: req.userId, subject: 'math' }).lean();
@@ -712,6 +774,8 @@ const submitModule2 = async (req, res) => {
 
       await recordSeenQuestions(req.userId, subject, qIds);
 
+      if (!isRW) await updateStreak(req.userId, req.headers['x-timezone'] || 'UTC');
+
       return res.json({
         success:  true,
         module_2: { score, max_score: maxScore, percentage, tier: subjData.module_2.tier, submitted_at: now },
@@ -748,6 +812,7 @@ const submitModule2 = async (req, res) => {
 
     await recordSeenQuestions(req.userId, session.subject, session.module_2.question_ids);
     await SatAssignment.findByIdAndUpdate(session.assignment_id, { status: 'completed' });
+    await updateStreak(req.userId, req.headers['x-timezone'] || 'UTC');
 
     if (session.full_length_session_id) {
       const flSession = await SatFullLengthSession.findById(session.full_length_session_id);
@@ -1063,6 +1128,8 @@ const submitPractice = async (req, res) => {
       await SatAssignment.findByIdAndUpdate(session.assignment_id, { status: 'completed' });
     }
 
+    const streakResult = await updateStreak(req.userId, req.headers['x-timezone'] || 'UTC');
+
     const breakdown = gradedAnswers.map(a => {
       const q = questionMap[a.question_id.toString()];
       return {
@@ -1089,6 +1156,7 @@ const submitPractice = async (req, res) => {
       percentage,
       submitted_at: now,
       breakdown,
+      streak:       streakResult,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -1224,8 +1292,24 @@ const getHistory = async (req, res) => {
   }
 };
 
+// GET /api/sat/test/active — in-progress SatTestAttempts for the current student
+const getActiveAttempts = async (req, res) => {
+  try {
+    const attempts = await SatTestAttempt.find({
+      student_id: req.userId,
+      status:     { $nin: ['complete'] },
+    })
+      .select('test_config_id type status')
+      .lean();
+    res.json({ success: true, data: attempts });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   listExamConfigs,
   startSession, submitModule1, getModule2, submitModule2, getResults,
   listPracticeConfigs, startPracticeSession, submitPractice, getPracticeResults, getPracticeHistory, getHistory,
+  getActiveAttempts,
 };
