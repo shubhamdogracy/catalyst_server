@@ -24,7 +24,10 @@
       "Bash(npm run *)",
       "Bash(npm --prefix \"/mnt/c/Users/Shubham/WebstormProjects/catalyst_admin/Catalyst_admin\" install katex)",
       "Bash(Get-ChildItem -Path \"C:\\\\users\\\\shubham\\\\webstormprojects\\\\catalyst_student_server\" -Directory)",
-      "Bash(Select-Object Name)"
+      "Bash(Select-Object Name)",
+      "Bash(gh repo *)",
+      "PowerShell(gh repo view --json name,owner,collaborators 2>&1 | Select-Object -First 50)",
+      "PowerShell($env:GITHUB_TOKEN; [System.Environment]::GetEnvironmentVariable\\(\"GITHUB_TOKEN\", \"User\"\\))"
     ]
   }
 }

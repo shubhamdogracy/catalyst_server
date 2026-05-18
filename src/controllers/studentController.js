@@ -164,6 +164,19 @@ const grantAccess = async (req, res) => {
       },
       { new: true }
     );
+
+    const { mentorId, subject } = req.body || {};
+    if (mentorId && subject) {
+      const batchName = `${student.name} - ${subject.charAt(0).toUpperCase() + subject.slice(1)}`;
+      await Batch.create({
+        name:      batchName,
+        subject,
+        mentorId,
+        studentId: student._id,
+        status:    'active',
+      });
+    }
+
     res.json({ success: true, data: updated });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

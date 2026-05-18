@@ -15,6 +15,7 @@ const {
   getPracticeResults,
   getPracticeHistory,
   getHistory,
+  getActiveAttempts,
 } = require('../../controllers/sat/satTestController');
 
 const { getStudentAssignments } = require('../../controllers/sat/satMentorController');
@@ -29,6 +30,7 @@ router.get('/practice/:sessionId/results',   protect, getPracticeResults);
 // Diagnostic / mock test routes — accessible to guests for demo-accessible tests;
 // the startSession controller enforces is_demo_accessible for guests.
 router.get('/history',                           protect, getHistory);
+router.get('/active',                            protect, getActiveAttempts);
 router.get('/configs',                           protect, listExamConfigs);
 router.post('/start',                            protect, startSession);
 router.post('/:sessionId/module/1/submit',       protect, submitModule1);

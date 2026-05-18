@@ -10,6 +10,7 @@ const studentSchema = new mongoose.Schema(
     phone:             { type: String },
     grade:             { type: String },
     targetYear:        { type: String },
+    satExamDate:       { type: Date },
     city:              { type: String },
     parentName:        { type: String },
     parentPhone:       { type: String },
@@ -20,6 +21,11 @@ const studentSchema = new mongoose.Schema(
     completedSessions: { type: Number, default: 0 },
     upcomingSessions:  { type: Number, default: 0 },
     isActive:          { type: Boolean, default: true },
+    streak: {
+      current:           { type: Number, default: 0 },
+      longest:           { type: Number, default: 0 },
+      lastActiveDateStr: { type: String }, // YYYY-MM-DD in student's local timezone
+    },
   },
   { timestamps: true }
 );

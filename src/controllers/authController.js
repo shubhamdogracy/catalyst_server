@@ -61,7 +61,7 @@ const login = async (req, res) => {
 // POST /api/auth/guest-signup
 const guestSignup = async (req, res) => {
   try {
-    const { name, email, password, phone, grade, targetYear, city, parentName, parentPhone } = req.body;
+    const { name, email, password, phone, grade, targetYear, satExamDate, city, parentName, parentPhone } = req.body;
 
     if (!name?.trim())  return res.status(400).json({ success: false, message: 'Name is required' });
     if (!email?.trim()) return res.status(400).json({ success: false, message: 'Email is required' });
@@ -92,6 +92,7 @@ const guestSignup = async (req, res) => {
       phone,
       grade,
       targetYear,
+      satExamDate: satExamDate ? new Date(satExamDate) : undefined,
       city,
       parentName,
       parentPhone,
